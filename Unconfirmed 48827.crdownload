@@ -1,0 +1,72 @@
+from pathlib import Path
+from io import BytesIO
+
+import cv2
+import pandas as pd
+import streamlit as st
+from PIL import Image
+from ultralytics import YOLO
+
+st.set_page_config(page_title="YOLOv8 COCO Object Detection", page_icon="🎯", layout="wide")
+MODEL_PATH = Path("models/yolov8n.pt")
+MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+@st.cache_resource
+def load_model():
+    # Downloads the official pretrained weights automatically on first run.
+    return YOLO(str(MODEL_PATH) if MODEL_PATH.exists() else "yolov8n.pt")
+
+st.title("🎯 YOLOv8 COCO Object Detection")
+st.write("Upload an image to detect common objects using pretrained **YOLOv8n**. Inference is forced to run on the **CPU**.")
+
+with st.sidebar:
+    st.header("Detection settings")
+    confidence = st.slider("Confidence threshold", 0.05, 0.95, 0.25, 0.05)
+    st.info("Model: YOLOv8n · Dataset: COCO · Device: CPU")
+
+uploaded = st.file_uploader("Choose an image", type=["jpg", "jpeg", "png", "bmp", "webp"])
+if uploaded is None:
+    st.info("Upload an image to begin.")
+    st.markdown("1. Upload an image.\n2. Adjust confidence if needed.\n3. Click **Run object detection**.\n4. View the annotated image and detection summary.")
+else:
+    image = Image.open(uploaded).convert("RGB")
+    st.image(image, caption="Uploaded image", use_container_width=True)
+    if st.button("Run object detection", type="primary"):
+        try:
+            with st.spinner("Loading YOLOv8n and detecting objects on CPU..."):
+                model = load_model()
+                result = model.predict(source=image, conf=confidence, device="cpu", verbose=False)[0]
+                annotated = cv2.cvtColor(result.plot(), cv2.COLOR_BGR2RGB)
+            left, right = st.columns(2)
+            with left:
+                st.subheader("Detection result")
+                st.image(annotated, caption="YOLOv8n detection output", use_container_width=True)
+                output = BytesIO()
+                Image.fromarray(annotated).save(output, format="PNG")
+                st.download_button("Download annotated image", output.getvalue(),
+                                   file_name="detection_result.png", mime="image/png")
+            with right:
+                st.subheader("Detection summary")
+                boxes = result.boxes
+                st.metric("Objects detected", 0 if boxes is None else len(boxes))
+                rows = []
+                if boxes is not None:
+                    for box in boxes:
+                        class_id = int(box.cls.item())
+                        rows.append({
+                            "Object": result.names[class_id],
+                            "Confidence": f"{float(box.conf.item()):.1%}",
+                            "Bounding box (x1, y1, x2, y2)": str(
+                                [round(float(v), 1) for v in box.xyxy[0].tolist()]
+                            ),
+                        })
+                if rows:
+                    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+                else:
+                    st.warning("No objects were detected above this confidence threshold.")
+        except Exception as error:
+            st.error(f"Detection failed: {error}")
+            st.caption("Check your environment and internet connection. The first run downloads the model weights.")
+
+st.divider()
+st.caption("Educational project · YOLOv8n pretrained on COCO · CPU inference")
